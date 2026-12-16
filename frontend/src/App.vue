@@ -54,7 +54,7 @@ async function call(url, method, body) {
   try {
     res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
   } catch (e) {
-    throw new Error('连不上后端：请先运行 start.bat（或 bash start.sh）等后端就绪，再刷新页面重试')
+    throw new Error('连不上后端：请先运行 start.bat 等后端就绪，再刷新页面重试')
   }
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(formatDetail(data.detail, res.status))

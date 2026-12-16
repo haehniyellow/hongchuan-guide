@@ -1,7 +1,6 @@
 @echo off
 rem One-command launcher for Windows (cmd / PowerShell / double-click).
 rem Starts backend (FastAPI :8000) and frontend (Vite :5173), then opens the browser.
-rem For Git Bash / macOS / Linux use: bash start.sh
 rem Stop: press Ctrl+C in this window; the backend console closes afterwards.
 setlocal
 set PYTHONIOENCODING=utf-8

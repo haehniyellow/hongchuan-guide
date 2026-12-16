@@ -4,9 +4,8 @@
 
 ## 快速启动（一条命令）
 - Windows（cmd / PowerShell / 双击）：`start.bat`
-- Git Bash / macOS / Linux：`bash start.sh`
 
-两者都会同时启动后端（FastAPI，http://127.0.0.1:8000）和前端（Vite，http://localhost:5173），并自动打开浏览器。停止：在跑前端的终端按 `Ctrl+C`（会一并关掉后端）。
+会同时启动后端（FastAPI，http://127.0.0.1:8000）和前端（Vite，http://localhost:5173），并自动打开浏览器。停止：在跑前端的终端按 `Ctrl+C`（会一并关掉后端）。
 
 > 前提：已按下面“首次安装”装好依赖，并在项目根目录 `.env` 填好 API Key（不填则为模拟模式）。
 
@@ -23,7 +22,7 @@
    npm install
    ```
 
-## 手动分别启动（不用 start.sh 时）
+## 手动分别启动
 - 后端（`backend/` 下）：`uvicorn app.main:app --reload --port 8000`
 - 前端（`frontend/` 下，另开终端）：`npm run dev`
 - 打开 http://localhost:5173
@@ -42,7 +41,7 @@ backend/.venv/Scripts/python.exe models/calibrate.py
 - 标签为 AI 预标注，**测试集须人工复核后才能用于出指标**；阈值只在调阈值集上选。
 
 ## 测试
-在 `backend/` 下运行 `python -m pytest`（当前 26 项通过）。
+在 `backend/` 下运行 `python -m pytest`（当前 51 项通过）。
 
 ## 当前状态
 - 已实现并验证（S1+S2+S3）：向量检索（BGE，阈值 0.5）、规则核查（年份/数字/人名须在所引资料）+ 小模型核查、未通过带原因退回重写（≤2 次）、人工修改后重新核查、用户确认放行并做标记（F5）、页面显示核查状态与未通过原因；真实大模型与真实小模型路径均已跑通。
