@@ -1,0 +1,9 @@
+{
+  "name": "hongchuan-guide",
+  "version": "0.1.0",
+  "private": true,
+  "description": "红船数字人讲解工坊：根目录 npm run dev 同时启动后端(FastAPI:8000)与前端(Vite:5173)，Ctrl+C 一并停止。",
+  "scripts": {
+    "dev": "node scripts/dev.js"
+  }
+}
