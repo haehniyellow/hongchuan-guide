@@ -1,0 +1,15 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+fastapi>=0.110
+uvicorn>=0.29
+pydantic>=2
+python-dotenv>=1
+pytest>=8
+# S2 小模型
+torch==2.15.0+cpu
+sentence-transformers>=3
+datasets>=2.9
+scikit-learn>=1.4
+# S3 视频
+edge-tts>=6.1
+Pillow>=10
+imageio-ffmpeg>=0.4.9

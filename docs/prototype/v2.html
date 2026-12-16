@@ -1,0 +1,44 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>红船数字人讲解工坊原型</title><style>
+*{box-sizing:border-box;margin:0;padding:0}body{font-family:"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.6;background:#f5f2ed;color:#2b2320}
+button,select,input{font:inherit}button{cursor:pointer}
+nav{height:60px;background:#8f1818;color:#fff6e5;display:flex;align-items:center;gap:8px;padding:0 24px}nav b{font-size:18px;margin-right:32px}
+nav button{border:0;background:none;color:inherit;padding:6px 18px;border-radius:18px}nav button.on{background:#fff6e5;color:#8f1818;font-weight:700}nav em{margin-left:auto;font-style:normal;font-size:12px;opacity:.75}
+.view{display:none;padding:20px;gap:20px;min-height:calc(100vh - 60px)}.view.on{display:grid}
+#make{grid-template-columns:300px minmax(0,1fr) 420px}#qa{grid-template-columns:minmax(0,760px);justify-content:center}#test{grid-template-columns:minmax(0,1000px);justify-content:center;align-content:start}
+.card{background:#fff;border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:12px}
+h2{font-size:15px}label{font-size:12px;color:#776b63;display:block;margin-bottom:4px}select,input{width:100%;padding:8px 10px;border:1px solid #cfc5b8;border-radius:8px;background:#fff}
+.red{background:#a8261f;color:#fff;border:0;border-radius:22px;padding:10px 20px;font-weight:700}.line{background:#fff;color:#a8261f;border:1px solid #a8261f;border-radius:22px;padding:9px 18px}
+.s{display:flex;gap:10px;border:1px solid #e8dfd3;border-radius:10px;padding:10px 12px}.s p{flex:1}.tag{font-size:12px;white-space:nowrap;align-self:flex-start;padding:1px 8px;border-radius:9px;background:#e8f2e8;color:#2f6b39}
+.s.warn{border-color:#d8a13a;background:#fff8e8}.warn .tag{background:#f5dfae;color:#7a5200}
+.video{aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#59727a}.video svg{width:100%;height:100%;display:block}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;font-size:12px;text-align:center}.steps span{border-top:4px solid #a8261f;padding-top:4px}.steps span.no{border-color:#ddd;color:#998}
+.m{padding:10px 14px;border-radius:12px;max-width:80%;background:#f5f2ed}.me{align-self:flex-end;background:#a8261f;color:#fff}.src{display:block;font-size:12px;opacity:.65;margin-top:4px}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #eee4d8;padding:12px;text-align:left}th{font-size:12px;color:#776b63}
+</style></head><body>
+<nav><b>红船数字人讲解工坊</b><em>课程作业原型 · 非官方网站 · [ ] 为占位内容</em></nav>
+
+<section class="view on" id="make">
+<div class="card"><h2>① 设置</h2>
+<div><label>讲解主题（可选可输入）</label><input list="t" value="红船精神是怎么来的" placeholder="选择或直接输入"><datalist id="t"><option>开天辟地</option><option>救亡图存</option><option>光辉历程</option><option>走向复兴</option></datalist></div>
+<div><label>受众和风格（可选可输入）</label><input list="a" value="小学三年级学生，像讲故事" placeholder="选择或直接输入"><datalist id="a"><option>青少年</option><option>简明</option><option>深入</option></datalist></div>
+<div><label>视频时长（可选可输入）</label><input list="d" value="约 1 分钟" placeholder="选择或直接输入"><datalist id="d"><option>约 1 分钟</option><option>约 3 分钟</option></datalist></div>
+<div><label>补充资料（选填，库里没有时必填）</label><textarea rows="4" placeholder="粘贴介绍文字和来源链接" style="width:100%;padding:8px 10px;border:1px solid #cfc5b8;border-radius:8px;font:inherit;resize:vertical"></textarea></div>
+<div><label>配图（选填）</label><button class="line" style="width:100%">上传图片</button></div>
+<button class="red">生成讲解稿</button></div>
+
+<div class="card"><h2>② 讲解稿（大模型生成 → 小模型逐句核查）</h2><p style="font-size:12px;color:#776b63">未通过的句子自动退回大模型重写；仍不通过的交给你修改或删除。</p>
+<div class="s"><p contenteditable>同学们好，今天我们一起走进“开天辟地”展区。</p><span class="tag">导语</span></div>
+<div class="s"><p contenteditable>中共一大最后一天的会议，在嘉兴南湖的一艘游船上举行。</p><span class="tag">✓ 核查通过</span></div>
+<div class="s"><p contenteditable>[依据馆藏资料生成的讲解句子]</p><span class="tag">↻ 重写 1 次后通过</span></div>
+<div class="s warn"><p contenteditable>[含有资料中找不到的时间或人名的句子]</p><span class="tag">✗ 重写后仍无依据</span></div>
+<button class="line">+ 添加一句</button><p style="color:#776b63;font-size:12px">未通过的句子修改或删除后，才能生成视频。</p></div>
+
+<div class="card"><h2>③ 成片预览</h2>
+<div class="video"><svg viewBox="0 0 640 360" role="img" aria-label="视频画面示意：南湖游船、讲解员和字幕"><rect width="640" height="360" fill="#e9c58d"/><circle cx="500" cy="70" r="30" fill="#fbe7bd"/><rect y="200" width="640" height="160" fill="#59727a"/><path d="M250 235h280l-36 40H290z" fill="#5a2a1c"/><path d="M300 235v-45h170v45z" fill="#8c3b25"/><path d="M285 192q100-40 200 0z" fill="#3e1d14"/>
+<path d="M30 360c2-50 28-70 62-70s60 20 62 70z" fill="#8c2a23"/><circle cx="92" cy="245" r="48" fill="#f6cfae"/><path d="M43 245c-5-40 19-62 49-62s54 22 49 62c-8-24-21-32-32-36-13 16-40 23-66 36z" fill="#33241f"/><circle cx="76" cy="250" r="5"/><circle cx="110" cy="250" r="5"/><ellipse cx="92" cy="272" rx="10" ry="6" fill="#a4453d"/>
+<rect x="160" y="304" width="460" height="38" rx="8" fill="#000a"/><text x="390" y="329" fill="#fff" font-size="17" text-anchor="middle">在嘉兴南湖的一艘游船上举行</text></svg></div>
+<div class="steps"><span>稿件</span><span>配音</span><span class="no">合成</span><span class="no">完成</span></div>
+<button class="red">生成视频</button><div style="display:flex;gap:8px"><button class="line" style="flex:1">下载 MP4</button><button class="line" style="flex:1">下载封面</button></div></div></section>
+
+</body></html>

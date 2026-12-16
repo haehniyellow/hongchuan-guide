@@ -1,0 +1,16 @@
+.env
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+dist/
+data/app.db
+# S2 模型与数据（不提交）
+models/cache/
+models/*.joblib
+models/ocnli_meta.json
+data/ocnli/
+# S3 生成的视频（不提交）
+data/videos/
+data/images/
+.idea/
