@@ -1,9 +1,17 @@
 <script setup>
+// ============================================================
+// 红船数字人讲解工坊（前端单文件组件）
+// 页面三区：①设置（生成参数）②讲解稿（逐句核查状态/编辑/放行）③成片（视频任务与下载）。
+// 状态：form=生成表单，project=已生成稿件，drafts=每句编辑草稿，video=当前视频任务；
+// 错误分两路：error 给设置/讲解稿区，videoErr 只给成片区，互不覆盖。
+// ============================================================
 import { computed, reactive, ref, onBeforeUnmount } from 'vue'
 
+// 长度上限与后端 main.py 的 Field 限制保持一致（资料5000/链接500/句子300）：前端先拦、后端兜底。
 const MATERIAL_MAX = 5000
 const MATERIAL_URL_MAX = 500
 const SENTENCE_MAX = 300
+// 422 翻译映射：字段→中文名、字段→字数上下限，formatDetail 据此拼提示文案。
 const FIELD_LABELS = {
   topic: '讲解主题', audience: '受众和风格', duration: '视频时长',
   material: '补充资料', material_url: '资料来源链接', text: '句子内容',
@@ -13,6 +21,7 @@ const FIELD_LIMITS = {
   material: { max: MATERIAL_MAX }, material_url: { max: MATERIAL_URL_MAX }, text: { min: 1, max: SENTENCE_MAX },
 }
 
+// 表单默认值即页面预置的红船主题（datalist 另有两项）；drafts 按句子 id 存编辑草稿（供字数计数）。
 const form = reactive({ topic: '红船精神是怎么来的', audience: '小学三年级学生，像讲故事', duration: '约 1 分钟', material: '', material_url: '' })
 const drafts = reactive({})
 const materialOver = computed(() => form.material.length > MATERIAL_MAX)
@@ -24,6 +33,7 @@ const video = ref(null)
 const videoBusy = ref(false)
 const videoErr = ref('')
 let poll = null
+// 视频轮询定时器管理：新任务开始或组件卸载时统一清掉，防止重复轮询。
 function stopPoll() { if (poll) { clearInterval(poll); poll = null } }
 onBeforeUnmount(stopPoll)
 
@@ -49,6 +59,8 @@ function formatDetail(detail, status) {
   return `请求失败（${status}）`
 }
 
+// 统一请求封装：网络层失败（后端没起）给出明确指引；HTTP 错误一律经 formatDetail 转中文后抛出，
+// 由 run()/makeVideo 的 catch 落到设置区(error)或成片区(videoErr)显示。
 async function call(url, method, body) {
   let res
   try {
@@ -61,11 +73,13 @@ async function call(url, method, body) {
   return data
 }
 
+// 讲解稿区通用错误出口：执行前清旧错误，失败把异常信息写进 error 显示。
 async function run(task) {
   error.value = ''
   try { await task() } catch (e) { error.value = e.message }
 }
 
+// 提交前校验：与后端上限逐项对齐，返回第一条错误文案（含上限与当前字数），空串表示通过。
 function validateForm() {
   const checks = [
     ['讲解主题', form.topic, 2, 100],
@@ -82,6 +96,7 @@ function validateForm() {
   return ''
 }
 
+// 生成稿件：先本地校验（不过直接提示、不发请求），重置上一支视频状态，再 POST 建稿并回填 project。
 function generate() {
   const msg = validateForm()
   if (msg) { error.value = msg; return }
@@ -90,6 +105,8 @@ function generate() {
   run(async () => { project.value = await call('/api/scripts', 'POST', form) }).finally(() => (loading.value = false))
 }
 
+// 保存改句：去空白后与原句相同则跳过；超过 300 字直接提示不发请求；
+// 成功后同步后端返回的新状态与原因并清草稿；失败保留草稿与超限计数方便继续改。
 function save(s, event) {
   const text = event.target.value.trim()
   if (!text || text === s.text) return
@@ -104,6 +121,7 @@ function save(s, event) {
   })
 }
 
+// 删除句子：DELETE 成功后从本地列表过滤；失败由 run() 提示且列表不变。
 function remove(s) {
   run(async () => {
     await call(`/api/sentences/${s.id}`, 'DELETE')
@@ -111,6 +129,7 @@ function remove(s) {
   })
 }
 
+// 确认放行/撤销：只切换 released 标记（不改核查状态），页面徽章与出片闸门都看这个标记。
 function release(s) {
   run(async () => {
     const d = await call(`/api/sentences/${s.id}/release`, 'PATCH', { released: !s.released })
@@ -118,6 +137,7 @@ function release(s) {
   })
 }
 
+// 单次轮询查询视频状态：完成/失败即停表；查询失败走成片区错误通道并停表，避免死轮询。
 async function pollVideo() {
   if (!video.value) return
   try {
@@ -127,6 +147,7 @@ async function pollVideo() {
   } catch (e) { stopPoll(); videoBusy.value = false; videoErr.value = e.message }
 }
 
+// 发起合成：未生成稿件直接返回；后端闸门拒绝时错误进 videoErr；受理成功后每 1.5 秒轮询进度。
 async function makeVideo() {
   if (!project.value) return
   videoErr.value = ''; video.value = null; videoBusy.value = true; stopPoll()
@@ -141,6 +162,7 @@ async function makeVideo() {
   <header><b>红船数字人讲解工坊</b><small>课程作业 · 非官方网站 · AI 生成内容</small></header>
   <main>
     <section class="card">
+    <!-- 区①设置：生成参数表单与每项字数计数，错误显示在本区底部。 -->
       <h2>① 设置</h2>
       <label>讲解主题<input v-model="form.topic" list="topics" /></label>
       <datalist id="topics"><option>红船精神是怎么来的</option><option>中共一大为什么转移到南湖</option><option>基本陈列红船起航</option></datalist>
@@ -148,6 +170,7 @@ async function makeVideo() {
       <datalist id="audiences"><option>青少年</option><option>简明</option><option>深入</option></datalist>
       <label>视频时长<input v-model="form.duration" list="durations" /></label>
       <datalist id="durations"><option>约 1 分钟</option><option>约 3 分钟</option></datalist>
+      <!-- 补充资料计数器：超限实时变红，提交前由 validateForm 拦截（与后端 5000 上限一致）。 -->
       <label>补充资料（库里没有时必填）<textarea v-model="form.material" rows="5"></textarea><small :class="{ over: materialOver }">{{ form.material.length }} / {{ MATERIAL_MAX }} 字<span v-if="materialOver">，已超上限，请删减后再生成</span></small></label>
       <label>资料来源链接<input v-model="form.material_url" placeholder="https://" /><small :class="{ over: materialUrlOver }">{{ form.material_url.length }} / {{ MATERIAL_URL_MAX }} 字<span v-if="materialUrlOver">，已超上限</span></small></label>
       <button :disabled="loading" @click="generate">{{ loading ? '生成中…' : '生成讲解稿' }}</button>
@@ -155,11 +178,13 @@ async function makeVideo() {
     </section>
 
     <section class="card">
+    <!-- 区②讲解稿：逐句显示类型/核查状态/引用来源，编辑框带草稿字数计数，未通过原因在句子下方。 -->
       <h2>② 讲解稿</h2>
       <p v-if="!project" class="muted">填写左侧设置后生成。</p>
       <template v-else>
         <p v-if="project.mock" class="warn">当前是模拟模式（未配置 API Key），稿件直接摘自资料。</p>
         <div v-for="s in project.sentences" :key="s.id" class="row">
+          <!-- 句子编辑框：显示值取草稿优先，下方计数按草稿长度算，超 300 字保存被拦并提示。 -->
           <textarea :value="drafts[s.id] ?? s.text" rows="2" @input="drafts[s.id] = $event.target.value" @change="save(s, $event)"></textarea>
           <small class="count" :class="{ over: (drafts[s.id] ?? s.text).length > SENTENCE_MAX }">{{ (drafts[s.id] ?? s.text).length }} / {{ SENTENCE_MAX }} 字<span v-if="(drafts[s.id] ?? s.text).length > SENTENCE_MAX">，已超上限，保存前请删减</span></small>
           <small>{{ s.type }} · {{ s.status }} · {{ s.source_ids.join('、') || '无引用' }}<span v-if="s.released" class="badge">已人工放行</span></small>
@@ -177,6 +202,7 @@ async function makeVideo() {
     </section>
 
     <section class="card">
+    <!-- 区③成片：合成按钮、进度与错误、封面预览和 MP4/封面下载链接。 -->
       <h2>③ 成片</h2>
       <p v-if="!project" class="muted">先在左侧生成讲解稿。</p>
       <template v-else>
@@ -198,6 +224,7 @@ async function makeVideo() {
 </template>
 
 <style>
+/* 布局：桌面三栏（设置/讲解稿/成片），1000px 以下单列堆叠；.over 与 .row .count 是字数超限的红色提示样式（讲解可跳过样式段）。 */
 * { box-sizing: border-box; }
 body { margin: 0; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; background: #f5f2ed; color: #2b2320; }
 header { background: #8f1818; color: #fff6e5; padding: 16px 24px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

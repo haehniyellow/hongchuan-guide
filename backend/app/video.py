@@ -1,8 +1,8 @@
-"""S3 视频合成：Pillow 逐帧绘制（按句切换的程序化主题背景 + 按音量开合嘴的二维讲解员 + 字幕 + “AI 生成”水印），
+"""S3 视频合成：真实照片全幅背景（按句切换）+ 程序绘制的二维讲解员（按音量开合嘴）+ 字幕 + “AI 生成”水印，
 逐句 edge-tts 配音，拼成整段音频后按帧率算音量包络，帧数据用管道喂给 ffmpeg 合成 1280×720 MP4，并出一张封面。
 
-背景由代码按主题（红船日常/黄昏/石库门/朝阳精神）程序化绘制，无外部素材、无联网取图；
-ffmpeg 用 imageio-ffmpeg 自带静态可执行文件。
+背景优先真实照片全幅图（images.get_photo 按场景取图，合成顺序见 _render_base）；
+无可用照片才回落程序绘制场景；ffmpeg 用 imageio-ffmpeg 自带静态可执行文件。
 """
 import json
 import math
@@ -17,12 +17,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 from . import images, tts
 
+# 画面规格常量：1280x720、25fps；字幕中心/最大宽与讲解员头部/嘴部坐标都以此为基准。
 W, H, FPS = 1280, 720, 25
 TRANSITION_FRAMES = 10  # 场景切换淡化帧数（25fps 下约 0.4 秒）
 SUB_CX, SUB_MAX_W = 480, 720
 HEAD_CX, HEAD_CY, HEAD_R = 1010, 330, 82
 MOUTH_CX, MOUTH_CY = HEAD_CX, HEAD_CY + 44
 
+# 系统字体候选：优先微软雅黑逐个尝试到首个可用，找不到回落 Pillow 默认字体（中文易缺字形，故候选尽量覆盖）；
+# _scratch 是不落盘的测量画布，只供 _wrap 量文字宽度做换行，本身不出现在画面中。
 _FONT_CANDIDATES = [
     "C:/Windows/Fonts/msyh.ttc",
     "C:/Windows/Fonts/msyhbd.ttc",
@@ -35,10 +38,12 @@ _scratch = ImageDraw.Draw(Image.new("RGB", (8, 8)))
 _CODEC = None
 
 
+# 视频合成专属异常：空句子/空音频/ffmpeg 失败等统一由此向 service 层报错并落库展示。
 class VideoError(Exception):
     pass
 
 
+# 按字号缓存字体对象：字体文件只读一次，逐帧画字时直接复用。
 @lru_cache(maxsize=None)
 def _load_font(size):
     for p in _FONT_CANDIDATES:
@@ -53,6 +58,8 @@ def _load_font(size):
         return ImageFont.load_default()
 
 
+# ffmpeg 与编码器：复用 tts 模块里 imageio-ffmpeg 的静态可执行文件（本机无系统 ffmpeg）；
+# _codec 探测一次 libx264 是否可用并缓存，没有则回落 mpeg4，保证合成不中断。
 def _ffmpeg():
     return tts.ffmpeg_exe()
 
@@ -70,6 +77,7 @@ def _codec():
     return _CODEC
 
 
+# 口型包络（已有 docstring）：补充一句——静音段 RMS≈0 时自动闭嘴，开度随每帧音量起伏。
 def envelope(pcm, sr, fps=FPS):
     """按视频帧率把 PCM 切成窗口，算每帧 RMS 音量并归一化到 0..1，用于开合嘴。"""
     win = max(1, int(round(sr / fps)))
@@ -84,6 +92,7 @@ def envelope(pcm, sr, fps=FPS):
     return (rms / peak).astype(np.float32)
 
 
+# 按像素宽逐字换行并截断到 max_lines 行。注意字幕已改 cue 分段（每段至多约两行），本函数截断只剩封面标题等兜底场景生效。
 def _wrap(text, font, max_w, max_lines=3):
     if not text:
         return []
@@ -103,6 +112,7 @@ def _wrap(text, font, max_w, max_lines=3):
 CUE_MAX_CHARS = 24  # 每段字幕最多字数（40px 字号约两行），长句按句内时间轴拆成多段显示，不截断
 
 
+# 长句字幕拆分（不截断的关键）：先按标点切子句再贪心合并到每段≤24字，无标点长子句硬切，标点单独成段也不丢，拼接与原文完全一致。
 def _subtitle_chunks(text):
     """按标点把长句切成 <=CUE_MAX_CHARS 的字幕段，保证拼接后与原文完全一致（标点单独成段也不丢字）。"""
     if not text:
@@ -125,6 +135,7 @@ def _subtitle_chunks(text):
     return chunks
 
 
+# 把一句的帧区间按各段字符占比拆成连续时间窗：字幕段轮换显示、每段时长与它要念的字数成比例，整句首尾相接不重叠。
 def _subtitle_cues(text, start_frame, end_frame, scene):
     """把一句的帧区间按字幕段字符比例拆开，返回 (起帧, 止帧, 段文本, 场景) 列表，覆盖整个区间且不重叠。"""
     chunks = _subtitle_chunks(text)
@@ -144,6 +155,7 @@ def _subtitle_cues(text, start_frame, end_frame, scene):
     return cues
 
 
+# 程序红船（仅照片不可用时作回落底图的一部分）：船体/舱/顶/桅/旗色块；调色参数让黄昏与朝阳场景复用同一条船只换配色。
 def _draw_boat(d, cx, cy, hull=(122, 43, 35), trim=(154, 62, 46), cabin=(206, 178, 128),
                roof=(122, 43, 35), flag=(206, 44, 36), mast=(92, 62, 42)):
     d.polygon([(cx - 120, cy), (cx + 120, cy), (cx + 88, cy + 46), (cx - 88, cy + 46)], fill=hull)
@@ -154,6 +166,7 @@ def _draw_boat(d, cx, cy, hull=(122, 43, 35), trim=(154, 62, 46), cabin=(206, 17
     d.polygon([(cx + 72, cy - 124), (cx + 124, cy - 106), (cx + 72, cy - 88)], fill=flag)
 
 
+# 程序场景零件组（渐变/太阳/云/鸟/涟漪/波浪）：纯几何绘制，讲解时可跳读；重点在后面的照片优先合成顺序，不在单个图形怎么画。
 def _gradient(d, y0, y1, top, bottom):
     span = max(1, y1 - y0 - 1)
     for y in range(y0, y1):
@@ -193,6 +206,7 @@ def _wave_band(d, y_base, amp, color):
     d.polygon(pts + [(W, H), (0, H)], fill=color)
 
 
+# 程序场景·红船日常：暖色天空、远山树丛、湖面倒影与红船（无照片时的回落底图）。
 def _draw_bg_boat(d):
     horizon = 432
     _gradient(d, 0, horizon, (246, 214, 164), (249, 238, 212))
@@ -210,6 +224,7 @@ def _draw_bg_boat(d):
     _draw_boat(d, 420, 548)
 
 
+# 程序场景·黄昏：橙红渐变、低日、剪影山体、湖面日光反射列与暗色红船。
 def _draw_bg_sunset(d):
     horizon = 470
     _gradient(d, 0, horizon, (140, 62, 78), (245, 168, 92))
@@ -229,6 +244,7 @@ def _draw_bg_sunset(d):
                roof=(38, 30, 44), flag=(178, 36, 36), mast=(30, 24, 34))
 
 
+# 程序场景·石库门：一排灰砖民居（黑瓦顶/白山墙/格窗/红灯笼）加中央红旗与石板路。
 def _draw_bg_shikumen(d):
     _gradient(d, 0, 430, (238, 230, 205), (246, 238, 218))
     _sun(d, 170, 105, 42, core=(248, 214, 128), glow=(250, 230, 178))
@@ -259,6 +275,7 @@ def _draw_bg_shikumen(d):
         d.line([(x, base_y), (x - 36, H)], fill=(150, 132, 108), width=4)
 
 
+# 程序场景·朝阳精神：放射光芒的大日半圆、层叠波浪与远处红船。
 def _draw_bg_dawn(d):
     horizon = 430
     sun_cx, sun_cy = 360, horizon
@@ -281,6 +298,7 @@ def _draw_bg_dawn(d):
     _wave_band(d, 650, 13, (28, 68, 100))
 
 
+# 程序场景·中性山湖（已有 docstring）：无船无旗，供红船主题之外的稿件回落使用。
 def _draw_bg_generic(d):
     """中性山湖背景：供红船主题之外的稿件使用，避免无关主题误用红船/石库门场景。"""
     horizon = 440
@@ -297,6 +315,7 @@ def _draw_bg_generic(d):
     _ripples(d, horizon + 18, H - 24, [(150, 184, 198), (120, 160, 178)], phase=3)
 
 
+# 场景名→绘图函数分发表：_draw_background 只查此表，未知场景名回落 boat。
 SCENES = {
     "boat": _draw_bg_boat,
     "sunset": _draw_bg_sunset,
@@ -305,12 +324,14 @@ SCENES = {
     "generic": _draw_bg_generic,
 }
 
+# 按句选景的三个关键词组：会议类→石库门、精神类→朝阳、红船/南湖类→红船日常（结尾类型另走黄昏）。
 _MEETING_KW = ("会议", "转移", "石库门", "兴业路", "法租界", "秘密", "一大")
 _SPIRIT_KW = ("精神内涵", "开天辟地", "敢为人先", "百折不挠", "首创", "奋斗", "奉献",
               "立党为公", "忠诚为民", "初心", "坚定理想")
 _BOAT_KW = ("南湖", "红船", "嘉兴", "湖面", "小船", "起航", "渡口")
 
 
+# 选景决策（已有 docstring）：优先级从高到低为句子关键词（会议→精神内涵→结尾→红船），无命中再看主题兜底，非红船主题用 generic。
 def scene_for(topic, text, stype=""):
     """按句选景：会议类→石库门、精神内涵类→朝阳、结尾→黄昏、红船/南湖→红船日常；
     无关键词时按主题兜底：红船相关主题走会议→石库门/精神→朝阳/其余→红船日常，
@@ -334,10 +355,12 @@ def scene_for(topic, text, stype=""):
     return "boat"
 
 
+# 背景分发兜底：未知场景回落 boat，保证 _render_base 不因场景名报错。
 def _draw_background(d, scene="boat"):
     SCENES.get(scene, SCENES["boat"])(d)
 
 
+# 二维播报员身体：这是唯一保留的程序绘图元素，叠加在真实照片背景之上；头部/嘴部坐标由文件头常量锁定，嘴纵坐标=头中心+44。
 def _draw_narrator_body(d):
     cx, cy, r = HEAD_CX, HEAD_CY, HEAD_R
     d.polygon([(cx - 132, H), (cx - 96, cy + r + 8), (cx + 96, cy + r + 8), (cx + 132, H)], fill=(143, 24, 24))
@@ -352,6 +375,7 @@ def _draw_narrator_body(d):
         d.line([(ex - 13, cy - 26), (ex + 13, cy - 24)], fill=(58, 42, 34), width=4)
 
 
+# 右上角「AI 生成」水印深色小牌，位置避开左上角的图片署名条。
 def _draw_watermark(d):
     f = _load_font(26)
     txt = "AI 生成"
@@ -362,6 +386,7 @@ def _draw_watermark(d):
     d.text((x0 + 12, y0 + 7), txt, font=f, fill=(250, 240, 225))
 
 
+# 嘴型：开度越大椭圆越高，超过阈值补一层内唇色，静音时只剩一条细缝。
 def _draw_mouth(d, openness):
     o = max(0.0, min(1.0, openness))
     hw, hh = 28, 3 + o * 24
@@ -370,6 +395,7 @@ def _draw_mouth(d, openness):
         d.ellipse([MOUTH_CX - hw * 0.5, MOUTH_CY, MOUTH_CX + hw * 0.5, MOUTH_CY + hh * 0.7], fill=(172, 78, 78))
 
 
+# 字幕条：深色圆角底框底边固定、向上生长，所以行数变化时底边不跳动（cue 分段保证每段至多约两行）。
 def _draw_subtitle(d, lines, font):
     if not lines:
         return
@@ -387,6 +413,7 @@ def _draw_subtitle(d, lines, font):
         ty += line_h
 
 
+# 照片读取（已有 docstring）：支持缓存文件路径与测试用内存图片两种来源，失败返回 None 由上层回落。
 def _load_photo_rgb(photo):
     """把 photo（images.get_photo() 字典，含 path/meta；或测试用的 {"image": PIL 图}）读成 RGB 图。
     透明图先垫浅色衬底，避免透明区转成黑底。不可用时返回 None。"""
@@ -414,6 +441,7 @@ _PHOTO_TINT = {
 }
 
 
+# 真实照片全幅背景：居中裁切到 16:9、缩放满屏、按场景轻调色；需署名许可时在左上角加深色署名条；不可用返回 False 回落程序图。
 def _apply_photo_background(img, photo, scene="boat"):
     """把真实照片居中裁切为 1280x720 全幅背景并按场景轻调色；需要署名时在左上角加深色署名条。
     成功返回 True；照片不可用返回 False（调用方回落到程序化背景）。"""
@@ -446,6 +474,7 @@ def _apply_photo_background(img, photo, scene="boat"):
     return True
 
 
+# 底图合成顺序（讲解重点）：照片优先铺满 → 播报员身体 → 水印；封面调用不传 photo，故封面仍是纯程序底图以保标题可读。
 def _render_base(scene="boat", photo=None):
     """底图：优先真实照片全幅背景（播报员仍为程序绘制，叠加在照片上）；无可用照片才回落程序场景。
     封面调用时不传 photo，仍用纯程序场景以保证标题文字可读。"""
@@ -458,6 +487,7 @@ def _render_base(scene="boat", photo=None):
     return img
 
 
+# 淡化进度：返回 (已播帧+1)/(总帧+1) 的混合系数，过渡结束返回 None 表示已完全切到新场景。
 def _transition_alpha(frame, start, frames=TRANSITION_FRAMES):
     """淡化进行中的混合系数：第 1 帧起从旧场景向新场景渐变，frames 帧后返回 None（已切完）。"""
     if start is None:
@@ -468,6 +498,7 @@ def _transition_alpha(frame, start, frames=TRANSITION_FRAMES):
     return (i + 1) / (frames + 1)
 
 
+# 帧定位：返回当前帧所属字幕段的文本与场景；无段命中（片头/空隙/片尾）返回主题默认场景。
 def _seg_at(seg_frames, frame, default_scene="boat"):
     """返回 frame 所在句子段的 (文本, 场景)；无句段（片头/句间空隙/片尾）返回 ("", default_scene)。"""
     for sf, ef, text, scene in seg_frames:
@@ -476,6 +507,7 @@ def _seg_at(seg_frames, frame, default_scene="boat"):
     return "", default_scene
 
 
+# 单帧合成：先拷一份底图（底图本身不可改）→ 画嘴 → 画字幕；淡化混合在调用方先于本函数完成，所以字幕与嘴不被晕糊。
 def render_frame(base, openness, sub_lines, sub_font):
     img = base.copy()
     d = ImageDraw.Draw(img)
@@ -484,6 +516,7 @@ def render_frame(base, openness, sub_lines, sub_font):
     return img
 
 
+# 封面：故意不传照片，用程序场景作底，标题压在纯色渐变上保证可读；底部固定「AI 生成 · 以资料为准」声明。
 def render_cover(topic, audience="", duration=""):
     img = _render_base(scene_for(topic or "", ""))
     d = ImageDraw.Draw(img)
@@ -499,6 +532,7 @@ def render_cover(topic, audience="", duration=""):
     return img
 
 
+# 成片主流程（视频部分高潮段，沿五个阶段讲）：逐句配音建时间轴 → 拼音频算包络 → 字幕 cue 与选景 → 预渲染底图 → 逐帧淡化合成喂 ffmpeg → 封面与台账收尾。
 def build_video(project, out_dir, progress_cb=None):
     """逐句配音 → 拼整段音频 → 按帧算音量包络 → 逐帧渲染喂 ffmpeg → 出 MP4 和封面。"""
     cb = progress_cb or (lambda m: None)
@@ -509,6 +543,7 @@ def build_video(project, out_dir, progress_cb=None):
     if not sentences:
         raise VideoError("没有可合成的句子")
 
+# 阶段1 逐句配音：片头静音0.4s、句间0.35s、片尾0.8s；cursor 同步累计每句在整段音频中的样本起止(segs)，后面字幕/场景帧时间轴全由它换算。
     lead = np.zeros(int(0.4 * sr), np.float32)
     gap = np.zeros(int(0.35 * sr), np.float32)
     tail = np.zeros(int(0.8 * sr), np.float32)
@@ -531,19 +566,21 @@ def build_video(project, out_dir, progress_cb=None):
     chunks.append(tail)
     master = np.concatenate(chunks).astype(np.float32)
 
+# 阶段2 整段音频与口型包络：总帧数由包络长度决定，逐帧渲染严格按此时长走，音画同步由此保证。
     wav = tts.write_wav(master, out_dir / "audio.wav", sr)
     env = envelope(master, sr, FPS)
     total = len(env)
     if total == 0:
         raise VideoError("音频为空，无法合成")
     topic = project.get("topic", "")
+# 阶段3 时间轴映射：每句样本区间换算为帧区间，再拆字幕 cue 并选景，得到逐帧可查的 seg_frames。
     seg_frames = []
     for (a, b, t), s in zip(segs, sentences):
         seg_frames.extend(_subtitle_cues(t, int(a * FPS / sr), int(b * FPS / sr),
                                          scene_for(topic, t, s.get("type", ""))))
     default_scene = scene_for(topic, "")
 
-    # 先按场景取配图并预渲染 base（网络取图失败一律回落到纯程序化场景，不阻塞出片）
+# 阶段3.5 按需场景预渲染底图：先取真实照片（含主题检索与保底湖景），全部失败才用程序场景；取图共用 90 秒预算，失败只回落不阻塞，实际用图记入 photos_used 台账。
     needed = []
     for sc in [default_scene] + [seg[3] for seg in seg_frames]:
         if sc not in needed:
@@ -577,6 +614,7 @@ def build_video(project, out_dir, progress_cb=None):
            "-i", str(wav), *vargs,
            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-shortest", str(mp4)]
 
+# 阶段4 逐帧合成管线：ffmpeg 同时吃 stdin 的原始 RGB 帧与 wav 音频编码为 h264+aac；循环内先定当前场景、需要时开启淡化，再在混合底图上叠嘴型与字幕后写帧。
     cb(f"渲染合成 {total} 帧（{codec}）")
     with open(log, "wb") as logf:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=logf)
@@ -615,6 +653,7 @@ def build_video(project, out_dir, progress_cb=None):
     if proc.returncode != 0 or not mp4.exists():
         raise VideoError("视频合成失败：" + log.read_text("utf-8", "ignore")[:280])
 
+# 阶段5 收尾：写封面，并把实际用到的每张照片元数据落成 image_sources.json 台账（署名可追溯），最后返回产物路径与总时长。
     cover = out_dir / "cover.jpg"
     render_cover(project.get("topic", ""), project.get("audience", ""),
                  project.get("duration", "")).save(cover, "JPEG", quality=90)

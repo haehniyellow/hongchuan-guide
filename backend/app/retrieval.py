@@ -8,13 +8,17 @@ import json
 from . import embed
 from .config import ROOT
 
+# 相似度门槛 0.5（依据见文件头）：库内主题最高分 0.65~0.77、离题主题最高仅 0.281，取中点分隔在题与离题。
 MIN_SCORE = 0.5
 
 
+# 每次调用直读知识库 JSON：库很小（当前 4 条），不做缓存以免一致性问题。
 def load_knowledge():
     return json.loads((ROOT / "data" / "knowledge.json").read_text(encoding="utf-8"))
 
 
+# 检索主流程：主题向量与每条「标题+内容」向量点乘得余弦分，过滤低分后降序取前 top_k。
+# 现状每次生成时对全库重新编码——库小所以可接受；库变大时应改为预编码入库。
 def search(topic, top_k=3):
     kb = load_knowledge()
     if not kb:

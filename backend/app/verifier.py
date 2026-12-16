@@ -4,6 +4,7 @@
 THRESHOLD 为小模型支持概率下限，定为 0.5：调阈值集(tune_60)上 F1 最优值为 0.32，
 但「误放行无依据句」的代价高于「误拦截真支持句」，故按代价取更严的 0.5。
 注：该决定是在已看过测试集结果后做出的，故 0.5 的测试指标非纯留出估计（详见 docs/06）。
+# 讲解路线：第 5 站（小模型联动核心）。判定顺序固定：先规则（便宜、可解释）→ 再小模型语义判定；导语只过规则。
 """
 import re
 
@@ -20,6 +21,7 @@ _SURNAME = "李王张刘陈杨赵黄周吴徐孙马朱胡郭何高林罗郑梁�
 _STOP = set("的是在和与提出为人夫妇同志代表上海嘉兴南湖精神内涵创立成立纪念馆陈列展览部分专题轨迹历程两个平方米复")
 
 
+# 懒加载线上小模型本体（原始小模型 ocnli_lr.joblib，进程内只加载一次）；重训候选模型从不在此加载。
 def _get_clf():
     global _clf
     if _clf is None:
@@ -29,6 +31,7 @@ def _get_clf():
     return _clf
 
 
+# 从资料库反推「已知人名」白名单：姓氏表后接 1~2 个汉字、再用停用字表排除「复兴」等普通词误判。
 def _known_names():
     from . import retrieval
     names = set()
@@ -43,6 +46,7 @@ def _known_names():
 _NAMES = None
 
 
+# 已知人名集合懒构建并缓存，返回文本中实际出现过的已知人名（供规则层与所引资料比对）。
 def _names_in(text):
     global _NAMES
     if _NAMES is None:
@@ -50,6 +54,7 @@ def _names_in(text):
     return [n for n in _NAMES if n in text]
 
 
+# 字词重合的底层工具：去空白取字符集，overlap 为 Jaccard（交集/并集），既供规则辅助也进小模型特征。
 def _chars(s):
     return set(re.sub(r"\s", "", s or ""))
 
@@ -61,6 +66,7 @@ def _overlap(a, b):
     return len(ca & cb) / len(ca | cb)
 
 
+# 规则层（无模型推理）：数字/年份与人名必须在所引资料中出现，否则生成可读原因（原因会喂回大模型重写）。
 def rule_reasons(text, cited):
     reasons = []
     for tok in _NUM.findall(text):
@@ -72,6 +78,8 @@ def rule_reasons(text, cited):
     return reasons
 
 
+# 小模型本体：特征 = [资料向量 u, 待判句向量 v, |u-v|, 字词重合度]，逻辑回归输出「支持」概率，
+# 概率 ≥ THRESHOLD(0.5) 才判通过——这是全链路里唯一做语义蕴含判断的地方。
 def small_support(sentence, cited):
     clf = _get_clf()
     u = embed.embed(cited)[0]
@@ -81,6 +89,8 @@ def small_support(sentence, cited):
     return prob >= THRESHOLD, prob
 
 
+# 核查主流程（老师最可能追问的函数）：拼所引资料 → 先规则（命中直接未通过）→ 导语直接通过
+# → 小模型语义判定 → 返回 (状态, 原因)；原因文本供上层重写提示词使用。
 def verify(sent, sources):
     """返回 (status, reason)。status ∈ {通过, 未通过}。"""
     by_id = {s["id"]: s for s in sources}

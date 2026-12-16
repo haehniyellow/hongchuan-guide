@@ -8,6 +8,7 @@
 实测：红船实拍在相关分类中几乎全为 CC BY-SA，非 SA 的只有南湖风景类 CC BY 照片，故采此分层。
 任一环节（网络/限流/下载/校验）失败都不会抛给调用方，绝不阻塞出片。
 """
+# 讲解路线：视频部分第二站。build_video 预渲染底图时按场景调用 get_photo——本文件只负责「找哪张真实照片」，不负责画面合成。
 import hashlib
 import html
 import io
@@ -22,10 +23,12 @@ from PIL import Image
 
 from . import config
 
+# Commons API 入口与请求头：UA 为维基接口礼仪要求；下载上限 10MB 防异常大文件。
 API = "https://commons.wikimedia.org/w/api.php"
 UA = {"User-Agent": "HongchuanGuide/0.1 (coursework project; local demo)"}
 _MAX_BYTES = 10 * 1024 * 1024
 
+# 固定分类常量：嘉兴一大会址（红船实拍）、一大会址（上海外景）、南湖（湖景，dawn/sunset 与保底来源共用）。
 _JIAXING_SITE = "Category:Site of the First National Congress of the Communist Party of China (Jiaxing)"
 _CONGRESS_SITE = "Category:Site of the First National Congress of the Communist Party of China"
 _SOUTH_LAKE = "Category:South Lake (Jiaxing)"
@@ -50,11 +53,13 @@ _SCENE_TOKENS = {
 _HONGCHUAN_KW = ("红船", "南湖", "嘉兴", "石库门", "一大", "中共一")
 
 
+# 红船相关判定：主题含红船/南湖/嘉兴/石库门/一大/中共一任一词，才允许用固定分类来源；否则只走主题检索+保底，防无关主题误用红船图。
 def is_hongchuan(topic):
     """稿件主题是否属于红船/一大相关（决定能否使用固定分类来源，也决定程序场景兜底）。"""
     return any(k in (topic or "") for k in _HONGCHUAN_KW)
 
 
+# 许可分层（决定选图优先级）：0=优先(CC0/公共领域/CC BY)，1=次选(CC BY-SA，需署名)，None=拒收(NC/ND/WTFPL/未知一律不下载)。
 def license_tier(name):
     """0=优先许可(CC0/公共领域/CC BY)，1=次选(CC BY-SA)，None=拒收(NC/ND/WTFPL/未知)。"""
     n = (name or "").strip()
@@ -67,21 +72,25 @@ def license_tier(name):
     return None
 
 
+# 署名判定：仅 BY 与 BY-SA 需要画面署名条；CC0 与公共领域免署名，但台账仍登记来源。
 def _credit_required(name):
     n = (name or "").strip()
     return bool(re.fullmatch(r"CC BY(-SA)? [0-9][0-9.]*", n))
 
 
+# 富文本清洗：去 HTML 标签与实体、折叠空白；作者网址收成「域名/路径」短形式，方便署名条单行显示。
 def _plain(value):
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", value or ""))).strip()
 
 
+# 默认网络读取：带 UA 请求，读取上限为 _MAX_BYTES+1 以便上层判超限；测试可注入假 opener 免联网。
 def _default_opener(url, timeout):
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read(_MAX_BYTES + 1)
 
 
+# 调 Commons API：接口返回 error 时抛错由上层按来源失败处理；正常时只取 query.pages 的值列表。
 def _pages(opener, params, timeout):
     url = API + "?" + urllib.parse.urlencode(params)
     data = json.loads(opener(url, timeout).decode("utf-8", "replace"))
@@ -91,6 +100,7 @@ def _pages(opener, params, timeout):
     return list(pages.values())
 
 
+# 接口结构投影：把每页整理成内部候选字典（标题去 File: 前缀，许可/作者/描述取自 extmetadata，尺寸与 mime 取自 imageinfo）。
 def _candidates(pages):
     out = []
     for page in pages:
@@ -113,6 +123,8 @@ def _candidates(pages):
     return out
 
 
+# 候选过滤与排序：依次过许可层级、图片格式、最小尺寸（默认≥950x500 横幅）、场景关键词命中（标题权重高于描述）；
+# 排序两种模式：默认许可优先（同层按相关性），score_first 时相关性优先（dawn/sunset 用，避免低相关阴雨照压过阳光湖景）。
 def _usable(cands, scene, tokens=None, require_hit=True, score_first=False, min_w=950, min_h=500):
     tokens = _SCENE_TOKENS.get(scene, ()) if tokens is None else tokens
     tiered = []
@@ -141,6 +153,7 @@ def _usable(cands, scene, tokens=None, require_hit=True, score_first=False, min_
     return [c for _tier, _neg, _order, c in tiered]
 
 
+# 主题词提取（已有 docstring）：先按虚词表清洗（长词优先，如「怎么来的」须在「的」之前删），整词打头、二字片段只作评分 token。
 def _topic_keywords(topic):
     """主题去虚词后的紧凑词与其二字片段（片段只用于相关性评分，不作搜索词）。"""
     t = (topic or "").strip()
@@ -159,6 +172,7 @@ def _topic_keywords(topic):
     return out
 
 
+# 搜索词变体（已有 docstring）：二字切块空格式在先（中文搜索更易召回）、紧凑整词在后，去重后按序尝试。
 def _topic_queries(topic):
     """主题的 Commons 搜索词变体：先用二字切块的空格式（中文搜索更易命中），再用紧凑整词。"""
     compact = _topic_keywords(topic)[0] if _topic_keywords(topic) else ""
@@ -175,6 +189,8 @@ def _topic_queries(topic):
     return list(dict.fromkeys(queries))
 
 
+# 主题检索兜底：逐变体搜索并放宽尺寸门槛（历史照片常只有几百像素宽）；若全部变体都报错（繁忙/限流）向上抛错，
+# 让上层区分「请求失败」与「搜过没图」——两者负缓存策略不同（见 get_photo）。
 def _topic_candidates(topic, opener, timeout, deadline):
     keywords = _topic_keywords(topic)
     successes, last_exc = 0, None
@@ -201,6 +217,7 @@ def _topic_candidates(topic, opener, timeout, deadline):
     return []
 
 
+# 选图：默认在优先许可层内按偏移取（sunset 偏移 1 与 dawn 错开）；score_first 模式直接按排序结果取。
 def _pick(usable, offset, score_first=False):
     if score_first:
         return usable[min(offset, len(usable) - 1)]
@@ -208,6 +225,7 @@ def _pick(usable, offset, score_first=False):
     return preferred[min(offset, len(preferred) - 1)] if preferred else usable[0]
 
 
+# 按来源类型组装分类成员/搜索两种 API 参数；iiprop 必须含 mime，否则格式过滤拿不到图片类型（实测踩过的坑）。
 def _source_pages(kind, value, opener, timeout):
     base = {"action": "query", "prop": "imageinfo",
             "iiprop": "url|extmetadata|size|mime", "iiurlwidth": 1280, "format": "json"}
@@ -220,6 +238,8 @@ def _source_pages(kind, value, opener, timeout):
     return _candidates(_pages(opener, params, timeout))
 
 
+# 缓存键：sha256("v6|场景|缓存主题") 前 20 位（升版即作废旧选图与旧负缓存）；
+# 固定来源场景 cache_topic 为空以便红船各主题共享，主题检索路径则按主题隔离防串图。
 def _cache_paths(cache_dir, scene, cache_topic=""):
     digest = hashlib.sha256(f"v6|{scene}|{cache_topic}".encode("utf-8")).hexdigest()[:20]
     folder = Path(cache_dir) / digest
@@ -229,6 +249,7 @@ def _cache_paths(cache_dir, scene, cache_topic=""):
 _NEGATIVE_TTL = 3600  # 取图失败的负缓存有效期（秒）：避免每次生成都重复打搜索接口白等
 
 
+# 读缓存：成功条目须验图可开且许可仍合法才算命中；失败条目在 1 小时 TTL 内直接判负缓存命中（见 get_photo 的区分）。
 def _load_cached(cache_dir, scene, cache_topic=""):
     photo_path, meta_path = _cache_paths(cache_dir, scene, cache_topic)
     try:
@@ -251,10 +272,13 @@ def _load_cached(cache_dir, scene, cache_topic=""):
         return None
 
 
+# 总预算检查：用单调时钟防系统时间回拨；命中后不再发起新的网络请求（已缓存条目不受此限）。
 def _deadline_hit(deadline):
     return deadline is not None and time.monotonic() >= deadline
 
 
+# 取图主流程（讲解主线，已有 docstring）：先查缓存（含负缓存）→ 拼来源链（固定→主题检索→保底湖景）→ 逐来源过滤选图
+# → 下载并校验图片 → 落盘缓存与台账元数据 → 返回；任一来源失败只跳过该来源，全失败才返回 None。
 def get_photo(scene, topic="", cache_dir=None, timeout=10, deadline=None, opener=None):
     """取场景配图（带缓存），失败返回 None。deadline 为单调时钟时刻，命中后不再发网络请求（缓存命中不受限）。
 
@@ -308,6 +332,7 @@ def get_photo(scene, topic="", cache_dir=None, timeout=10, deadline=None, opener
                     continue
         except Exception:
             continue
+# 台账元数据落盘：标题/作者/许可/来源页齐全，供视频目录 image_sources.json 与画面署名条追溯。
         meta = {
             "scene": scene, "title": cand["title"], "artist": cand["artist"],
             "license": cand["license"], "license_url": cand["license_url"],
